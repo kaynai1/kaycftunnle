@@ -3,5 +3,8 @@
         "run-as": "package"
     },
     "username": "kaycftunnle",
-    "groupname": "kaycftunnle"
+    "groupname": "kaycftunnle",
+    "join-groups": [
+        "docker"
+    ]
 }

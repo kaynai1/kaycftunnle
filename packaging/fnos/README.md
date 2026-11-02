@@ -238,7 +238,7 @@ kaycftunnle-1.0.0.fpk
 │   ├── uninstall_callback   # compose down + 兜底删容器，保留数据
 │   └── *_init / *_callback  # 占位
 ├── config/
-│   ├── privilege            # run-as: package
+│   ├── privilege            # run-as: package + docker 附加组
 │   └── resource             # docker-project 声明
 ├── wizard/
 └── app.tgz

@@ -21,6 +21,9 @@ services:
     container_name: kaycftunnle
     # 入口先以 root 修复旧版本留下的目录属主，再降权到飞牛分配的应用 UID/GID。
     entrypoint: ["/bin/sh", "/app/docker-entrypoint.sh"]
+    # 覆盖 entrypoint 时必须显式保留启动命令；否则部分 Compose 实现会丢掉镜像 CMD，
+    # 入口脚本最终执行 `setpriv ... --`，日志持续报 "No program specified"。
+    command: ["python", "server.py", "--host", "0.0.0.0", "--port", "8567"]
     # always（不是 unless-stopped）：开机时由 Docker 自己把面板拉起来。
     # 飞牛的应用自启有时跑在 dockerd 之前，那一次启动会失败而且不重试，
     # 用 always 就不必赌它成功；应用中心里点「停止」仍然会停，只是重启后自启。

@@ -411,15 +411,13 @@ info "结构校验通过"
 
 # ---------------------------------------------------------------- 打包
 chmod +x "$BUILD_DIR"/cmd/* 2>/dev/null || true
-# Windows 检出的 CRLF 会让 NAS 上的 shebang 变成 /bin/bash\r，提前统一为 LF。
-CR=$(printf '\r')
+# Windows 检出的 CRLF 会让 NAS 上的 shebang 变成 /bin/bash\r，必须无条件转成 LF。
 for f in "$BUILD_DIR"/cmd/*; do
-  if grep -q "$CR" "$f"; then
-    tr -d '\r' < "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"
-  fi
+  [ -f "$f" ] || continue
+  tr -d '\r' < "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"
 done
 ENTRYPOINT_FILE="$BUILD_DIR/app/docker/entrypoint.sh"
-if [ -f "$ENTRYPOINT_FILE" ] && grep -q "$CR" "$ENTRYPOINT_FILE"; then
+if [ -f "$ENTRYPOINT_FILE" ]; then
   tr -d '\r' < "$ENTRYPOINT_FILE" > "$ENTRYPOINT_FILE.tmp"
   mv -f "$ENTRYPOINT_FILE.tmp" "$ENTRYPOINT_FILE"
 fi

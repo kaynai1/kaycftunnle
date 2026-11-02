@@ -3,6 +3,12 @@ set -eu
 
 mkdir -p /app/data /app/runtime
 
+# Older fnOS Compose deployments could replace ENTRYPOINT and discard the image CMD.
+# Keep the service bootable even when this script receives no arguments.
+if [ "$#" -eq 0 ]; then
+    set -- python server.py --host 0.0.0.0 --port 8567
+fi
+
 uid="${TRIM_UID:-0}"
 gid="${TRIM_GID:-$uid}"
 

@@ -21,14 +21,7 @@ read_meta() {
     sed -n "s/^$1=//p" "$META_FILE" | head -1
 }
 
-# 飞牛可能在 install_callback 之前就创建 Docker 项目。先在应用用户身份下建好
-# bind mount 目录，避免 Docker 以 root 创建后容器降权无法写入 /app/data。
-if [ -n "${TRIM_PKGVAR:-}" ]; then
-    mkdir -p "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/runtime"
-    chmod 700 "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/runtime" 2>/dev/null || true
-fi
-
-# 在线包不带 offline-image.env，继续由 compose 从 GHCR 拉取。
+# 在线包不带 offline-image.env，继续由 compose 从包内配置的远程仓库拉取。
 [ -f "$META_FILE" ] || exit 0
 
 IMAGE_NAME=$(read_meta IMAGE_NAME)
@@ -36,6 +29,13 @@ IMAGE_ID=$(read_meta IMAGE_ID)
 [ -n "$IMAGE_NAME" ] || fail "镜像元数据缺少 IMAGE_NAME"
 
 command -v docker >/dev/null 2>&1 || fail "设备未安装 Docker"
+
+if ! docker info >/dev/null 2>&1; then
+    if [ -S /var/run/docker.sock ]; then
+        fail "当前应用用户无权访问 Docker（/var/run/docker.sock permission denied），请安装 1.7.6 或更高版本"
+    fi
+    fail "Docker 服务未启动或当前用户无权访问 Docker"
+fi
 
 if [ -n "$IMAGE_ID" ]; then
     CURRENT_ID=$(docker image inspect --format '{{.Id}}' "$IMAGE_NAME" 2>/dev/null || true)
@@ -90,7 +90,7 @@ tar -xOzf "$APP_ARCHIVE" docker/image.tar >"$TEMP_TAR" \
 
 log "正在导入离线镜像 ${IMAGE_NAME}…"
 if ! docker load -i "$TEMP_TAR" >>"$LOG_FILE" 2>&1; then
-    fail "docker load 失败，请确认 Docker 已启动且磁盘空间充足"
+    fail "docker load 失败，请确认 Docker 服务正常且当前应用用户已加入 docker 组"
 fi
 
 docker image inspect "$IMAGE_NAME" >/dev/null 2>&1 \
