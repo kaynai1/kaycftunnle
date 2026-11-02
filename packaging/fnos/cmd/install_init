@@ -21,6 +21,13 @@ read_meta() {
     sed -n "s/^$1=//p" "$META_FILE" | head -1
 }
 
+# 飞牛可能在 install_callback 之前就创建 Docker 项目。先在应用用户身份下建好
+# bind mount 目录，避免 Docker 以 root 创建后容器降权无法写入 /app/data。
+if [ -n "${TRIM_PKGVAR:-}" ]; then
+    mkdir -p "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/runtime"
+    chmod 700 "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/runtime" 2>/dev/null || true
+fi
+
 # 在线包不带 offline-image.env，继续由 compose 从 GHCR 拉取。
 [ -f "$META_FILE" ] || exit 0
 

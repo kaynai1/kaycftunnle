@@ -1,5 +1,5 @@
 appname      = kaycftunnle
-version      = 1.7.2
+version      = 1.7.3
 display_name = Kay-cftunnle
 desc         = Cloudflare Tunnel 自托管管理面板：管理隧道、Ingress 规则、DNS 记录，并托管 cloudflared 连接器进程。支持在线卡密与离线授权码两种激活方式，均绑定设备。
 source       = thirdparty
@@ -19,4 +19,4 @@ service_port = 8567
 checkport    = true
 ctl_stop     = true
 
-changelog = 新增在线与离线两种安装包；修复离线包在安装阶段找不到 kaycftunnle:latest 镜像的问题。
+changelog = 修复 fnOS 应用数据目录权限与 Docker 容器 UID/GID 不匹配导致的 workbench.json PermissionError。

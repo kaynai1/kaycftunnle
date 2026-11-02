@@ -172,18 +172,24 @@ else
   rm -f "$BUILD_DIR/cmd/offline-image.env"
 fi
 
-# 远程仓库镜像（GHCR / 私有仓库）需要允许拉取；本地镜像则禁止拉取避免超时
-case "$IMAGE_NAME" in
-  */*)
-    # 形如 ghcr.io/user/kaycftunnle:latest —— 带斜杠说明是远程仓库
-    PULL_POLICY="always"
-    PULL_POLICY_DESC="always（远程仓库，安装时自动拉取）"
-    ;;
-  *)
-    PULL_POLICY="never"
-    PULL_POLICY_DESC="never（本地镜像，不联网拉取）"
-    ;;
-esac
+# 随包内嵌的镜像已经由 install_init/install_callback 导入，不能再联网拉取。
+# 未内嵌时，远程仓库地址允许拉取，本地镜像名则禁止拉取避免超时。
+if [ "$EMBED_IMAGE" = "yes" ]; then
+  PULL_POLICY="never"
+  PULL_POLICY_DESC="never（镜像已内嵌，不联网拉取）"
+else
+  case "$IMAGE_NAME" in
+    */*)
+      # 形如 ghcr.io/user/kaycftunnle:latest —— 带斜杠说明是远程仓库
+      PULL_POLICY="always"
+      PULL_POLICY_DESC="always（远程仓库，安装时自动拉取）"
+      ;;
+    *)
+      PULL_POLICY="never"
+      PULL_POLICY_DESC="never（本地镜像，不联网拉取）"
+      ;;
+  esac
+fi
 
 # 源码覆盖测试包复用 NAS 上已有的基础镜像，缺失时才拉取
 if [ "$SRC_OVERLAY" = "yes" ] && [ "$PULL_POLICY" = "always" ]; then
@@ -375,20 +381,24 @@ fi
 
 # ---------------------------------------------------------------- 校验
 info "校验包结构"
-REQUIRED="manifest config/privilege config/resource ICON.PNG ICON_256.PNG cmd/main app/docker/docker-compose.yaml app/ui/config"
+REQUIRED="manifest config/privilege config/resource ICON.PNG ICON_256.PNG cmd/main app/docker/docker-compose.yaml app/docker/entrypoint.sh app/ui/config"
 for f in $REQUIRED; do
   [ -e "$BUILD_DIR/$f" ] || { err "缺少必需文件: $f"; exit 1; }
 done
 # 校验 JSON 文件合法性（优先 python，退化为 node）
 PY_BIN=""
 for c in python3 python py; do
-  command -v "$c" >/dev/null 2>&1 && { PY_BIN="$c"; break; }
+  command -v "$c" >/dev/null 2>&1 && "$c" -c 'import json' >/dev/null 2>&1 && { PY_BIN="$c"; break; }
 done
+NODE_BIN=""
+command -v node >/dev/null 2>&1 && NODE_BIN="node"
 
 json_ok() {
   local file="$1"
   if [ -n "$PY_BIN" ]; then
     "$PY_BIN" -c "import json,sys; json.load(open(sys.argv[1],encoding='utf-8'))" "$file" 2>/dev/null
+  elif [ -n "$NODE_BIN" ]; then
+    "$NODE_BIN" -e "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'))" "$file"
   else
     return 0   # 无校验工具时跳过
   fi
@@ -408,6 +418,11 @@ for f in "$BUILD_DIR"/cmd/*; do
     tr -d '\r' < "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"
   fi
 done
+ENTRYPOINT_FILE="$BUILD_DIR/app/docker/entrypoint.sh"
+if [ -f "$ENTRYPOINT_FILE" ] && grep -q "$CR" "$ENTRYPOINT_FILE"; then
+  tr -d '\r' < "$ENTRYPOINT_FILE" > "$ENTRYPOINT_FILE.tmp"
+  mv -f "$ENTRYPOINT_FILE.tmp" "$ENTRYPOINT_FILE"
+fi
 mkdir -p "$DIST_DIR"
 cd "$BUILD_DIR"
 info "调用 fnpack build…"

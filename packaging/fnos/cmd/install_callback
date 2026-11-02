@@ -30,19 +30,25 @@ if [ -z "$PULL_POLICY" ]; then
     esac
 fi
 
-# 端口与数据目录：保留上一次的配置，保证幂等；
-# 升级时必须沿用旧 KAY_CFTUNNLE_DATA，否则会换成新目录、看不到原配置。
+# 端口保留上一次的配置，保证幂等。数据目录始终使用 fnOS 注入的 TRIM_PKGVAR，
+# 与 docker-compose.yaml 的挂载路径保持一致。
 PORT="8567"
 if [ -f "${ENV_FILE}" ]; then
     OLD_PORT=$(grep -E '^KAY_CFTUNNLE_PORT=' "${ENV_FILE}" | cut -d= -f2)
     [ -n "$OLD_PORT" ] && PORT="$OLD_PORT"
-    OLD_DATA=$(grep -E '^KAY_CFTUNNLE_DATA=' "${ENV_FILE}" | cut -d= -f2)
-    [ -n "$OLD_DATA" ] && DATA_ROOT="$OLD_DATA"
 fi
 [ -n "$TRIM_SERVICE_PORT" ] && PORT="$TRIM_SERVICE_PORT"
 
 mkdir -p "${DATA_ROOT}/data" "${DATA_ROOT}/runtime"
-chown -R "${TRIM_USERNAME:-kaycftunnle}:${TRIM_USERNAME:-kaycftunnle}" "${DATA_ROOT}" 2>/dev/null || true
+APP_USER="${TRIM_USERNAME:-kaycftunnle}"
+APP_GROUP="${TRIM_GROUPNAME:-$APP_USER}"
+APP_OWNER="$APP_USER:$APP_GROUP"
+if [ -n "$TRIM_UID" ]; then
+    APP_OWNER="$TRIM_UID:${TRIM_GID:-$TRIM_UID}"
+fi
+chown -R "$APP_OWNER" "${DATA_ROOT}" 2>/dev/null || true
+# 容器以 TRIM_UID:TRIM_GID 运行，因此数据目录必须保持为同一应用用户可写。
+# 700 本身没问题，但不要在这里改成 root:root 或移除应用用户的写权限。
 chmod 700 "${DATA_ROOT}/data" "${DATA_ROOT}/runtime" 2>/dev/null || true
 
 cat > "${ENV_FILE}" <<EOF
@@ -51,7 +57,7 @@ KAY_CFTUNNLE_DATA=${DATA_ROOT}
 KAY_CFTUNNLE_IMAGE=${IMAGE_NAME}
 KAY_CFTUNNLE_PULL_POLICY=${PULL_POLICY}
 EOF
-chown "${TRIM_USERNAME:-kaycftunnle}:${TRIM_USERNAME:-kaycftunnle}" "${ENV_FILE}" 2>/dev/null || true
+chown "$APP_OWNER" "${ENV_FILE}" 2>/dev/null || true
 
 # 随包镜像：若存在 image.tar 且本地没有该镜像，则导入
 IMG_TAR="${COMPOSE_DIR}/image.tar"
