@@ -33,9 +33,12 @@ services:
       - TZ=Asia/Shanghai
       - PYTHONUNBUFFERED=1
       - DASHBOARD_HOST=0.0.0.0
-      - DASHBOARD_PORT=8567
-    ports:
-      - "${KAY_CFTUNNLE_PORT:-8567}:8567"
+      - DASHBOARD_PORT=${KAY_CFTUNNLE_PORT:-8567}
+    # host 网络：路由里的 127.0.0.1:端口 指向 NAS 本机服务，而不是容器自己
+    network_mode: host
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
     volumes:
       # 用 Docker named volume，不放宿主 @appdata：飞牛对 @appdata 存储池有容器级写限制，
       # 容器以 root 写 /app/data 会 EPERM（宿主 root 却能写同目录）。named volume 由 dockerd
@@ -43,7 +46,7 @@ services:
       - kaycftunnle_data:/app/data
       - kaycftunnle_runtime:/app/runtime
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8567/api/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${KAY_CFTUNNLE_PORT:-8567}/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3

@@ -21,8 +21,14 @@ services:
       # 默认监听 0.0.0.0:8567，一般无需改
       - DASHBOARD_HOST=0.0.0.0
       - DASHBOARD_PORT=8567
-    ports:
-      - "8567:8567"
+    # host 网络：隧道路由里的 127.0.0.1:端口 才真正指向 NAS 本机服务；
+    # bridge 模式下 127.0.0.1 是面板容器自己，规则会 502。
+    # 面板直接占用宿主机 8567 端口（改端口请改上面的 DASHBOARD_PORT）。
+    network_mode: host
+    # cloudflared 需要查 argotunnel.com 的 SRV 记录，部分 NAS/运营商 DNS 会失败
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
     volumes:
       # 数据卷：把 NAS 上的目录映射进容器，容器删了数据还在
       # 请把左边的宿主机路径改成你 NAS 上的实际路径

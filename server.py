@@ -73,7 +73,7 @@ CONFIG_PATH = DATA_DIR / "workbench.json"
 DB_PATH = DATA_DIR / "kay-cftunnle.sqlite3"
 SESSION_COOKIE = "kay_cftunnle_session"
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.9.0"
 # 静态资源版本号：改前端后递增，用于破浏览器缓存（需与 index.html 的 ?v= 保持一致）
 STATIC_REV = 49
 START_TIME = time.time()
@@ -444,10 +444,18 @@ class ConnectorManager:
 
     @staticmethod
     def find_binary() -> Optional[str]:
-        """按常见路径查找 cloudflared 可执行文件。"""
+        """按常见路径查找 cloudflared 可执行文件。
+
+        优先使用面板在线升级下载到 runtime/bin/ 的版本（挂卷持久化，容器重建不丢），
+        其次才是镜像构建时内置的 /usr/local/bin/cloudflared。
+        """
         candidates = ["cloudflared"]
         if sys.platform == "win32":
             candidates.append("cloudflared.exe")
+        for name in candidates:
+            managed = RUNTIME_DIR / "bin" / name
+            if managed.is_file() and os.access(str(managed), os.X_OK):
+                return str(managed)
         paths = [
             "/usr/local/bin",
             "/usr/bin",
@@ -625,9 +633,9 @@ class ConnectorManager:
             # auto 交给 cloudflared 自己判断，不要再被当成 IPv6
             edge_ip = {"ipv4": "4", "ipv6": "6"}.get(ip_version, "auto")
 
-            opt_flags = []
-            if raw_protocol in ("quic", "http2"):
-                opt_flags += ["--protocol", protocol]
+            # 默认强制 http2（TCP 443）：QUIC 走 UDP 7844，国内/运营商网络经常被封，
+            # 表现就是 Cloudflare 后台「离线、副本 0、版本 —」。只有用户明确选 QUIC 才用 QUIC。
+            opt_flags = ["--protocol", protocol]
             if raw_ip in ("ipv4", "ipv6", "auto"):
                 opt_flags += ["--edge-ip-version", edge_ip]
 
@@ -651,10 +659,13 @@ class ConnectorManager:
             #   2) 官方最小写法，兜底所有版本差异
             # 第 1 条秒退且原因是参数类错误时，自动降级到第 2 条再试一次。
             candidates = []
-            if opt_flags:
+            if len(opt_flags) > 2:
                 candidates.append([binary, "tunnel", "--no-autoupdate"]
                                   + opt_flags + ["run", "--token", token])
-            candidates.append([binary, "tunnel", "--no-autoupdate", "run", "--token", token])
+            # 兜底：去掉 IP 版本参数，但保留 --protocol（所有在维护的 cloudflared 都支持），
+            # 否则降级后又回到 QUIC，等于白降级。
+            candidates.append([binary, "tunnel", "--no-autoupdate", "--protocol", protocol,
+                               "run", "--token", token])
 
             last_error = ""
             for attempt, cmd in enumerate(candidates):
@@ -985,6 +996,104 @@ class ConnectorManager:
             "last_restart_at": self._last_restart_at,
             "exit": self._exit_info,
         }
+
+    # ---- cloudflared 在线升级 ----
+
+    RELEASE_API = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
+
+    @staticmethod
+    def _release_asset() -> str:
+        import platform
+        machine = platform.machine().lower()
+        arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64",
+                "armv7l": "arm", "armv6l": "arm", "i386": "386", "i686": "386"}.get(machine, "amd64")
+        if sys.platform == "win32":
+            return "cloudflared-windows-%s.exe" % arch
+        if sys.platform == "darwin":
+            return "cloudflared-darwin-%s.tgz" % arch
+        return "cloudflared-linux-%s" % arch
+
+    def latest_version(self) -> Dict[str, Any]:
+        """查询 GitHub 上 cloudflared 最新版本号。"""
+        import urllib.request
+        try:
+            req = urllib.request.Request(self.RELEASE_API, headers={
+                "Accept": "application/vnd.github+json", "User-Agent": "kay-cftunnle"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return {"ok": True, "latest": str(data.get("tag_name") or "").lstrip("v")}
+        except Exception as exc:
+            return {"ok": False, "error": "查询最新版本失败：%s" % exc}
+
+    def binary_info(self) -> Dict[str, Any]:
+        binary = self.find_binary() or ""
+        current = self.get_binary_version()
+        info: Dict[str, Any] = {
+            "ok": True,
+            "current": current,
+            "path": binary,
+            "managed": bool(binary) and str(RUNTIME_DIR / "bin") in binary,
+            "asset": self._release_asset(),
+        }
+        latest = self.latest_version()
+        info["latest"] = latest.get("latest", "")
+        if not latest.get("ok"):
+            info["latest_error"] = latest.get("error", "")
+        info["update_available"] = bool(info["latest"]) and info["latest"] != current
+        return info
+
+    def update_binary(self) -> Dict[str, Any]:
+        """下载最新 cloudflared 到 runtime/bin/，校验可执行后原子替换；运行中则自动重启。
+
+        下载地址可用环境变量 CLOUDFLARED_DOWNLOAD_URL 覆盖（国内访问 GitHub 慢时用镜像）。
+        """
+        import urllib.request
+        asset = self._release_asset()
+        if asset.endswith(".tgz"):
+            return {"ok": False, "error": "macOS 请用 brew upgrade cloudflared 升级"}
+        url = os.environ.get("CLOUDFLARED_DOWNLOAD_URL") or (
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/" + asset)
+        bin_dir = RUNTIME_DIR / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        name = "cloudflared.exe" if sys.platform == "win32" else "cloudflared"
+        target = bin_dir / name
+        tmp = bin_dir / (name + ".download")
+        old_version = self.get_binary_version()
+        add_log("connector", "开始下载 cloudflared：" + url)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "kay-cftunnle"})
+            with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as fh:
+                while True:
+                    chunk = resp.read(1 << 16)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+            os.chmod(tmp, 0o755)
+            out = subprocess.run([str(tmp), "--version"], capture_output=True, text=True,
+                                 timeout=15, errors="replace")
+            text = (out.stdout or out.stderr or "")
+            m = re.search(r"cloudflared\s+version\s+(\S+)", text, re.I)
+            if out.returncode != 0 or not m:
+                raise RuntimeError("下载的文件无法运行：" + text.strip()[:200])
+            new_version = m.group(1)
+            os.replace(tmp, target)
+        except Exception as exc:
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+            add_log("connector", "cloudflared 升级失败：%s" % exc, "error")
+            return {"ok": False, "error": "升级失败：%s" % exc}
+
+        add_log("connector", "cloudflared 已升级：%s → %s" % (old_version or "无", new_version))
+        restarted = False
+        st = self.status()
+        if st.get("running"):
+            tunnel_id = st.get("current_tunnel_id") or ""
+            self.reset_watchdog()
+            restarted = bool(self.restart(tunnel_id).get("ok"))
+        return {"ok": True, "old": old_version, "version": new_version,
+                "path": str(target), "restarted": restarted}
 
     def get_binary_version(self) -> str:
         """获取 cloudflared 二进制版本号，失败返回空字符串。"""
@@ -1600,6 +1709,16 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         if route == "/connector/default" and method == "POST":
             self._api_connector_default()
+            return
+        if route == "/connector/binary" and method == "GET":
+            self._send_json(CONNECTOR.binary_info())
+            return
+        if route == "/connector/update-binary" and method == "POST":
+            result = CONNECTOR.update_binary()
+            if result.get("ok"):
+                self._send_json(result)
+            else:
+                self._send_error_json(400, result.get("error", "升级失败"))
             return
 
         self._send_error_json(
