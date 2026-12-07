@@ -1,0 +1,5 @@
+* text=auto
+
+# fnOS lifecycle hooks and shell scripts must keep Unix line endings.
+packaging/fnos/cmd/* text eol=lf
+*.sh text eol=lf
