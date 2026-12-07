@@ -17,8 +17,10 @@ services:
       - PYTHONUNBUFFERED=1
       - DASHBOARD_HOST=0.0.0.0
       - DASHBOARD_PORT=8567
-    ports:
-      - "8567:8567"
+    network_mode: host
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
     volumes:
       - ./data:/app/data
       - ./runtime:/app/runtime

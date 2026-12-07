@@ -958,9 +958,42 @@
       setText("sysUptimeSettings", uptime);
       setText("sysDataDirSettings", dataDir);
       setText("sysCfVersionSettings", cfVersion);
+      checkCfLatest();
       var cur = $("sysCurrentTunnelSettings");
       if (cur) cur.innerHTML = tunnelText;
     }).catch(function () { /* 保持默认占位符 */ });
+  }
+  // cloudflared 在线升级：对比 GitHub 最新版本，落后时显示升级按钮
+  function checkCfLatest() {
+    var hint = $("sysCfLatest"), btn = $("cfUpdateBtn");
+    if (!hint || !btn) return;
+    hint.textContent = "检查更新中…";
+    api("GET", "/connector/binary").then(function (b) {
+      if (!b.latest) {
+        hint.textContent = "（无法获取最新版本）";
+        btn.hidden = false;
+        btn.textContent = "重新下载";
+        return;
+      }
+      if (b.update_available) {
+        hint.textContent = "最新 " + b.latest;
+        btn.hidden = false;
+        btn.textContent = "升级到最新";
+      } else {
+        hint.textContent = "已是最新";
+        btn.hidden = true;
+      }
+    }).catch(function () { hint.textContent = ""; });
+  }
+  function updateCfBinary() {
+    var btn = $("cfUpdateBtn");
+    btn.disabled = true;
+    btn.textContent = "下载中…";
+    api("POST", "/connector/update-binary", {}).then(function (r) {
+      toast("cloudflared 已升级到 " + r.version + (r.restarted ? "，连接器已自动重启" : ""));
+      loadSystemInfo();
+    }).catch(function (err) { toast(err.message); })
+      .finally(function () { btn.disabled = false; });
   }
   function saveSystemSettings() {
     var btn = $("saveSysBtn");
@@ -2265,6 +2298,7 @@
     $("saveAccessBtn").addEventListener("click", saveAccessSetting);
     $("savePwBtn").addEventListener("click", savePassword);
     $("saveSysBtn").addEventListener("click", saveSystemSettings);
+    if ($("cfUpdateBtn")) $("cfUpdateBtn").addEventListener("click", updateCfBinary);
     $("exportConfigBtn").addEventListener("click", exportConfig);
     $("importConfigBtn").addEventListener("click", function () {
       $("importConfigFile").value = "";

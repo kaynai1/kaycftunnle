@@ -1,5 +1,5 @@
 appname      = kaycftunnle
-version      = 1.8.0
+version      = 1.9.0
 display_name = Kay-cftunnle
 desc         = Cloudflare Tunnel 自托管管理面板：管理隧道、Ingress 规则、DNS 记录，并托管 cloudflared 连接器进程。安装即用，不需要激活码。
 source       = thirdparty
