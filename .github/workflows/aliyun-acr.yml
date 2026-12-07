@@ -105,6 +105,9 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          # 阿里云个人版不认 OCI attestation 清单，关掉 provenance/sbom
+          provenance: false
+          sbom: false
           build-args: |
             CF_IMAGE=cloudflare/cloudflared:${{ steps.ver.outputs.cf_ver }}
           tags: |
