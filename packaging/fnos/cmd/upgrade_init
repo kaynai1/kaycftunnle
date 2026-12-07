@@ -1,3 +1,4 @@
 #!/bin/bash
-# 占位实现：本应用无需在该阶段做额外处理
+# 升级前：无需处理（同 install_init，文件尚未替换）。
+# 新镜像的导入在 upgrade_callback / cmd/main start 里完成。
 exit 0

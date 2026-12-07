@@ -1,3 +1,7 @@
 #!/bin/bash
-# 占位实现：本应用无需在该阶段做额外处理
+# 安装前：无需处理。
+#
+# 官方文档写明 install_init 是「安装文件应用前执行」，此时 app.tgz 还没解压落盘，
+# ${TRIM_APPDEST}/docker/image.tar 并不存在，在这里 docker load 一定是空跑。
+# 镜像导入放在 install_callback（文件已就位）与 cmd/main start（兜底）两处。
 exit 0

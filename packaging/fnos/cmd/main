@@ -75,6 +75,14 @@ start)
         log_err "缺少 docker-compose.yaml，请重新安装应用。"
         exit 1
     fi
+    # 本应用不再声明 docker-project，启停全部走这里（飞牛官方文档：install_init 早于
+    # 文件落盘，随包 image.tar 只能由 install_callback 或这里导入）。
+    # 所以任何 docker 命令之前先确认 dockerd 就绪，否则开机自启会误报「找不到本地镜像」。
+    if ! wait_dockerd; then
+        log_err "Docker 服务在 60 秒内没有就绪（开机自启时飞牛常常比 Docker 先动），本次启动放弃。"
+        log_err "等机器起来后到应用中心点「启用」即可。"
+        exit 1
+    fi
     # 首次启动时 .env 可能还没生成（例如升级路径），补一次
     if [ ! -f "${COMPOSE_DIR}/.env" ]; then
         CMD_DIR="$(dirname "$(readlink -f "$0")")"
@@ -110,12 +118,6 @@ start)
             log_err "完成后再回应用中心点「启动」。"
             exit 1
         fi
-    fi
-
-    if ! wait_dockerd; then
-        log_err "Docker 服务在 60 秒内没有就绪（开机自启时飞牛常常比 Docker 先动），本次启动放弃。"
-        log_err "等机器起来后到应用中心点「启用」即可。"
-        exit 1
     fi
 
     # 开机时端口/网络尚未稳定，失败重试两次再说

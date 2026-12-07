@@ -176,8 +176,6 @@ tbody tr:hover{background:var(--hover)}
     <div class="field"><label for="machines">机器码列表</label><textarea id="machines" spellcheck="false" placeholder="NAS-2H22-RKM4-RZ6N&#10;NAS-XXXX-XXXX-XXXX"></textarea></div>
     <div class="row">
       <div class="split">
-        <div class="field" style="width:120px"><label for="days">有效期（天）</label><input type="number" id="days" value="365" min="1" max="3650"></div>
-        <label class="check"><input type="checkbox" id="permanent">永久</label>
         <label class="check"><input type="checkbox" id="anyMachine">不绑定机器码（批量预生成）</label>
         <div class="field" id="countField" style="width:110px" hidden><label for="count">生成数量</label><input type="number" id="count" value="10" min="1" max="100"></div>
       </div>
@@ -200,10 +198,21 @@ tbody tr:hover{background:var(--hover)}
     <div class="ct"><span class="step">3</span><h2>签发台账</h2><div class="spacer"></div>
       <input type="text" id="search" placeholder="搜编号 / 机器码 / 备注" style="width:230px">
       <button class="sm" id="refreshBtn" type="button">刷新</button>
+      <button class="sm" id="importOfflineBtn" type="button">导入授权码</button>
+      <input type="file" id="importOfflineFile" accept=".txt,.csv" hidden>
     </div>
-    <p class="hint">面板每 6 小时向这里报到一次；吊销后买家面板下次报到即锁定。断网的机器不受影响，本地签名到期才算失效。不绑定机器码的批量码在买家激活时自动绑定，「买家设备」列显示他的机器码，换机点「解绑」。</p>
+    <p class="hint">面板每 6 小时向这里报到一次；吊销后买家面板下次报到即锁定。授权码永久有效、不设到期时间，只有吊销才会让它失效。不绑定机器码的批量码在买家激活时自动绑定，「买家设备」列显示他的机器码，换机点「解绑」。支持从 TXT/CSV 批量导入已有授权码（每行一个 KAYO- 开头的长码）。</p>
     <div class="sum" id="summary"></div>
     <div id="ledgerBody"><div class="empty">解锁后自动读取台账</div></div>
+  </section>
+
+  <section class="card" id="importOfflineConfirm" hidden>
+    <div class="ct"><h2>确认导入离线授权码</h2></div>
+    <div class="sys-info" id="importOfflineSummary"></div>
+    <div class="row">
+      <button class="primary" id="confirmImportOfflineBtn" type="button">确认导入</button>
+      <button class="ghost" id="cancelImportOfflineBtn" type="button">取消</button>
+    </div>
   </section>
   </div>
 
@@ -232,10 +241,21 @@ tbody tr:hover{background:var(--hover)}
     <div class="ct"><span class="step">2</span><h2>卡密台账</h2><div class="spacer"></div>
       <input type="text" id="cardSearch" placeholder="搜卡密 / 买家设备 / 备注" style="width:230px">
       <button class="sm" id="cardRefreshBtn" type="button">刷新</button>
+      <button class="sm" id="importCardBtn" type="button">导入卡密</button>
+      <input type="file" id="importCardFile" accept=".txt,.csv" hidden>
     </div>
-    <p class="hint">「买家设备」是买家首次激活时自动绑上的机器码，出现在面板「设置 → 授权状态」里。买家换机就点「解绑」，新设备下次校验自动绑上；「吊销」会让他的面板立即锁定。卡密一旦发出就是永久有效，除非你吊销它。</p>
+    <p class="hint">「买家设备」是买家首次激活时自动绑上的机器码，出现在面板「设置 → 授权状态」里。买家换机就点「解绑」，新设备下次校验自动绑上；「吊销」会让他的面板立即锁定。卡密一旦发出就是永久有效，除非你吊销它。支持从 TXT/CSV 批量导入已有卡密（每行一个 KAY-XXXX-XXXX-XXXX 格式的 20 位短码）。</p>
     <div class="sum" id="cardSummary"></div>
     <div id="cardLedger"><div class="empty">填好顶栏令牌后点刷新</div></div>
+  </section>
+
+  <section class="card" id="importCardConfirm" hidden>
+    <div class="ct"><h2>确认导入在线卡密</h2></div>
+    <div class="sys-info" id="importCardSummary"></div>
+    <div class="row">
+      <button class="primary" id="confirmImportCardBtn" type="button">确认导入</button>
+      <button class="ghost" id="cancelImportCardBtn" type="button">取消</button>
+    </div>
   </section>
   </div>
 </main>
@@ -243,13 +263,13 @@ tbody tr:hover{background:var(--hover)}
 <script>
 var token="",derivedKey="",pubKey="",batch=[],ledgerLoaded=false;
 var cardBatch=[],cards=[],cardLoaded=false,tab="offline";
+var pendingOfflineCodes=[],pendingCards=[];
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
 function toast(m){var t=$("toast");t.textContent=m;t.classList.add("on");clearTimeout(t._h);t._h=setTimeout(function(){t.classList.remove("on")},2200)}
 function b64(v){var s=atob(v),a=new Uint8Array(s.length);for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return a}
 function toB64(a){var s="";for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s)}
-function dayText(ts){if(!ts)return"永久";var d=new Date(ts*1000),p=function(n){return(n<10?"0":"")+n};return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
-function left(ts){if(!ts)return"";var n=Math.ceil((ts-Date.now()/1000)/86400);return n<=0?"已到期":n<=60?"剩 "+n+" 天":""}
+function dayText(ts){if(!ts)return"—";var d=new Date(ts*1000),p=function(n){return(n<10?"0":"")+n};return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
 
 async function api(path,opts){
   opts=opts||{};
@@ -331,7 +351,6 @@ $("machines").addEventListener("input",refreshCount);
 $("count").addEventListener("input",refreshCount);
 $("anyMachine").addEventListener("change",function(){
   $("machines").disabled=this.checked;$("countField").hidden=!this.checked;refreshCount()});
-$("permanent").addEventListener("change",function(){$("days").disabled=this.checked});
 
 $("issueBtn").onclick=async function(){
   busy("issueBtn","正在签发…",true);
@@ -339,7 +358,7 @@ $("issueBtn").onclick=async function(){
     var d=await api("/offline/issue",{method:"POST",body:{
       derived_key:derivedKey,machines:parsedMachines(),any_machine:batchMode(),
       count:parseInt($("count").value,10)||1,
-      days:parseInt($("days").value,10)||365,permanent:$("permanent").checked,note:$("note").value.trim()}});
+      note:$("note").value.trim()}});
     batch=d.issued||[];renderBatch();toast("已签发 "+batch.length+" 张");
     loadLedger()
   }catch(e){toast("签发失败："+e.message)}
@@ -351,10 +370,10 @@ function renderBatch(){
   if(!batch.length)return;
   var rows=batch.map(function(r){
     return '<tr><td data-l="编号" class="mono">#'+esc(r.serial)+'</td><td data-l="买家设备" class="mono">'+esc(r.machine||"激活后自动绑定")+'</td>'+
-    '<td data-l="到期"><span class="mono">'+dayText(r.expires_at)+'</span> '+(left(r.expires_at)?'<span class="tag warn">'+left(r.expires_at)+'</span>':"")+'</td>'+
+    '<td data-l="期限"><span class="tag">永久</span></td>'+
     '<td data-l="备注">'+esc(r.note||"—")+'</td><td data-l="授权码"><div class="code">'+esc(r.code)+'</div></td>'+
     '<td data-l="操作"><div class="split"><button class="sm" data-copy="'+esc(r.code)+'">复制</button></div></td></tr>'}).join("");
-  $("resultBody").innerHTML='<div style="overflow-x:auto"><table><thead><tr><th>编号</th><th>买家设备</th><th>到期</th><th>备注</th><th>授权码</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+  $("resultBody").innerHTML='<div style="overflow-x:auto"><table><thead><tr><th>编号</th><th>买家设备</th><th>期限</th><th>备注</th><th>授权码</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
 }
 function copy(text,label){
   var done=function(){toast((label||"内容")+"已复制")};
@@ -367,10 +386,14 @@ function fallback(text,done){
 }
 $("resultBody").addEventListener("click",function(e){
   var b=e.target.closest("[data-copy]");if(b)copy(b.getAttribute("data-copy"),"授权码")});
-$("copyAllBtn").onclick=function(){copy(batch.map(function(r){return(r.machine||"ANY")+"\\t"+r.code}).join("\\n"),"全部授权码")};
+// "复制全部"复制所有签发的授权码（包括批量预生成的）
+$("copyAllBtn").onclick=function(){
+  if(!batch.length){toast("本次没有签发授权码");return}
+  copy(batch.map(function(r){return r.code}).join("\\n"),"全部授权码")
+};
 $("csvBtn").onclick=function(){
-  var body="\\uFEFFserial,machine,expires_at,expires_day,note,code\\n"+batch.map(function(r){
-    return[r.serial,r.machine||"",r.expires_at||"",dayText(r.expires_at),String(r.note||"").replace(/"/g,'""'),r.code]
+  var body="\\uFEFFserial,machine,issued_at,issued_day,note,code\\n"+batch.map(function(r){
+    return[r.serial,r.machine||"",r.issued_at||"",dayText(r.issued_at),String(r.note||"").replace(/"/g,'""'),r.code]
       .map(function(v){return'"'+v+'"'}).join(",")}).join("\\n");
   try{
     var url=URL.createObjectURL(new Blob([body],{type:"text/csv;charset=utf-8"}));
@@ -393,24 +416,23 @@ async function loadLedger(){
 }
 function renderLedger(d){
   var s=d.summary||{};
-  $("summary").innerHTML=[["共签发",s.total],["已报到",s.reported],["已吊销",s.revoked],["30 天内到期",s.expiring]]
+  $("summary").innerHTML=[["共签发",s.total],["已激活",s.bound],["已报到",s.reported],["已吊销",s.revoked]]
     .map(function(x){return'<div><b>'+esc(x[1]||0)+'</b><i>'+x[0]+'</i></div>'}).join("");
   var rows=(d.licenses||[]).map(function(r){
-    var dead=Date.now()/1000>r.expires_at&&r.expires_at;
     var bound=r.bound_machine||r.machine||"";
-    var tag=r.revoked?'<span class="tag off">已吊销</span>':dead?'<span class="tag off">已到期</span>':
+    var tag=r.revoked?'<span class="tag off">已吊销</span>':
       !bound?'<span class="tag gray">待激活</span>':(r.last_report_at?'<span class="tag">在用</span>':'<span class="tag gray">未报到</span>');
     return '<tr><td data-l="编号" class="mono">#'+esc(r.serial)+'</td><td data-l="买家设备" class="mono">'+
       (bound?esc(bound):'<span class="tag gray">未激活</span>')+
       (!r.machine&&bound&&r.unbind_count?' <span class="tag warn">解绑过 '+esc(r.unbind_count)+'</span>':"")+'</td>'+
-    '<td data-l="到期"><span class="mono">'+dayText(r.expires_at)+'</span> '+(left(r.expires_at)?'<span class="tag warn">'+left(r.expires_at)+'</span>':"")+'</td>'+
+    '<td data-l="签发"><span class="mono">'+dayText(r.issued_at)+'</span></td>'+
     '<td data-l="报到"><span class="mono">'+(r.last_report_at?dayText(r.last_report_at):"—")+'</span>'+
       (r.machine_changed_at?' <span class="tag warn">换过机</span>':"")+(r.last_ip?' <span class="mono" style="font-size:11px;color:var(--subtle)">'+esc(r.last_ip)+'</span>':"")+'</td>'+
     '<td data-l="状态">'+tag+'</td><td data-l="备注">'+esc(r.note||"—")+'</td>'+
     '<td data-l="操作"><div class="split"><button class="sm mono" data-copy="'+esc(r.code)+'">复制码</button>'+
     (!r.machine&&bound?'<button class="sm" data-unbind="'+esc(r.serial)+'">解绑</button>':"")+
     '<button class="sm '+(r.revoked?"":"danger")+'" data-rev="'+esc(r.serial)+'" data-to="'+(r.revoked?0:1)+'">'+(r.revoked?"恢复":"吊销")+'</button></div></td></tr>'}).join("");
-  $("ledgerBody").innerHTML=rows?'<div style="overflow-x:auto"><table><thead><tr><th>编号</th><th>买家设备</th><th>到期</th><th>最近报到</th><th>状态</th><th>备注</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+  $("ledgerBody").innerHTML=rows?'<div style="overflow-x:auto"><table><thead><tr><th>编号</th><th>买家设备</th><th>签发</th><th>最近报到</th><th>状态</th><th>备注</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
     :'<div class="empty">还没有签发记录</div>'
 }
 $("ledgerBody").addEventListener("click",async function(e){
@@ -539,6 +561,125 @@ $("cardLedger").addEventListener("click",async function(e){
     toast(to?"已吊销":"已恢复");loadCards()}
   catch(err){b.disabled=false;toast("操作失败："+err.message)}
 });
+
+// ========== 批量导入功能 ==========
+function parseCodesFromText(text,type){
+  var lines=text.split(/[\\r\\n]+/).map(function(l){return l.trim()}).filter(Boolean);
+  var codes=[],invalid=[];
+  lines.forEach(function(line){
+    // 去掉可能的 CSV 引号和逗号
+    line=line.replace(/^["']|["']$/g,"").split(",")[0].trim();
+    if(type==="offline"){
+      if(/^KAYO-[A-Z0-9]{3,}$/.test(line))codes.push(line);
+      else if(line)invalid.push(line);
+    }else{
+      // 在线卡密：支持 KAY-XXXX-XXXX-XXXX 或纯 12 位
+      var m=line.match(/KAY-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})/i);
+      if(m)codes.push("KAY-"+m[1].toUpperCase()+"-"+m[2].toUpperCase()+"-"+m[3].toUpperCase());
+      else{
+        var flat=line.replace(/[^A-Z0-9]/gi,"").toUpperCase();
+        if(flat.length===12&&/^[0-9A-HJKMNP-TV-Z]{12}$/.test(flat))codes.push("KAY-"+flat.slice(0,4)+"-"+flat.slice(4,8)+"-"+flat.slice(8));
+        else if(line)invalid.push(line);
+      }
+    }
+  });
+  return{codes:codes,invalid:invalid,total:lines.length}
+}
+
+$("importOfflineBtn").onclick=function(){
+  $("importOfflineFile").value="";
+  $("importOfflineFile").click();
+};
+$("importOfflineFile").onchange=function(){
+  var file=this.files&&this.files[0];if(!file)return;
+  var reader=new FileReader();
+  reader.onload=function(){
+    var result=parseCodesFromText(reader.result,"offline");
+    pendingOfflineCodes=result.codes;
+    var summary=$("importOfflineSummary");
+    if(result.invalid.length>0){
+      summary.innerHTML='<div class="note warn">共读取 '+result.total+' 行，其中 <b>'+result.codes.length+'</b> 条有效，<b>'+result.invalid.length+'</b> 条格式无效（将被跳过）。</div>'+
+        '<div style="margin-top:10px;font-size:11.5px;color:var(--muted)">无效示例：'+esc(result.invalid.slice(0,3).join("、"))+(result.invalid.length>3?" 等":"")+'</div>';
+    }else{
+      summary.innerHTML='<div class="note ok">共读取 <b>'+result.codes.length+'</b> 条有效授权码，无格式错误。</div>';
+    }
+    $("importOfflineConfirm").hidden=false;
+  };
+  reader.readAsText(file,"utf-8");
+};
+$("cancelImportOfflineBtn").onclick=function(){$("importOfflineConfirm").hidden=true};
+$("confirmImportOfflineBtn").onclick=async function(){
+  if(!pendingOfflineCodes.length){toast("没有可导入的授权码");return}
+  busy("confirmImportOfflineBtn","导入中…",true);
+  try{
+    // 逐条导入，避免重复
+    var added=0,dup=0,failed=0;
+    for(var i=0;i<pendingOfflineCodes.length;i++){
+      var code=pendingOfflineCodes[i];
+      try{
+        await api("/admin/offline/import",{method:"POST",body:{code:code}});
+        added++;
+      }catch(e){
+        if(e.reason==="already_exists"||e.status===409)dup++;
+        else failed++;
+      }
+    }
+    var msg="导入完成：新增 "+added+" 条";
+    if(dup>0)msg+="，跳过重复 "+dup+" 条";
+    if(failed>0)msg+="，失败 "+failed+" 条";
+    toast(msg);
+    loadLedger();
+    $("importOfflineConfirm").hidden=true;
+  }catch(e){toast("导入失败："+e.message)}
+  finally{busy("confirmImportOfflineBtn","确认导入",false)}
+};
+
+$("importCardBtn").onclick=function(){
+  $("importCardFile").value="";
+  $("importCardFile").click();
+};
+$("importCardFile").onchange=function(){
+  var file=this.files&&this.files[0];if(!file)return;
+  var reader=new FileReader();
+  reader.onload=function(){
+    var result=parseCodesFromText(reader.result,"online");
+    pendingCards=result.codes;
+    var summary=$("importCardSummary");
+    if(result.invalid.length>0){
+      summary.innerHTML='<div class="note warn">共读取 '+result.total+' 行，其中 <b>'+result.codes.length+'</b> 条有效，<b>'+result.invalid.length+'</b> 条格式无效（将被跳过）。</div>'+
+        '<div style="margin-top:10px;font-size:11.5px;color:var(--muted)">无效示例：'+esc(result.invalid.slice(0,3).join("、"))+(result.invalid.length>3?" 等":"")+'</div>';
+    }else{
+      summary.innerHTML='<div class="note ok">共读取 <b>'+result.codes.length+'</b> 条有效卡密，无格式错误。</div>';
+    }
+    $("importCardConfirm").hidden=false;
+  };
+  reader.readAsText(file,"utf-8");
+};
+$("cancelImportCardBtn").onclick=function(){$("importCardConfirm").hidden=true};
+$("confirmImportCardBtn").onclick=async function(){
+  if(!pendingCards.length){toast("没有可导入的卡密");return}
+  busy("confirmImportCardBtn","导入中…",true);
+  try{
+    var added=0,dup=0,failed=0;
+    for(var i=0;i<pendingCards.length;i++){
+      var code=pendingCards[i];
+      try{
+        await api("/admin/licenses/import",{method:"POST",body:{code:code}});
+        added++;
+      }catch(e){
+        if(e.reason==="already_exists"||e.status===409)dup++;
+        else failed++;
+      }
+    }
+    var msg="导入完成：新增 "+added+" 条";
+    if(dup>0)msg+="，跳过重复 "+dup+" 条";
+    if(failed>0)msg+="，失败 "+failed+" 条";
+    toast(msg);
+    loadCards();
+    $("importCardConfirm").hidden=true;
+  }catch(e){toast("导入失败："+e.message)}
+  finally{busy("confirmImportCardBtn","确认导入",false)}
+};
 
 (function theme(){
   var saved=null;try{saved=localStorage.getItem("kay_issue_theme")}catch(e){}

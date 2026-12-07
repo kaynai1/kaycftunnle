@@ -1,10 +1,2 @@
 {
-  "docker-project": {
-    "projects": [
-      {
-        "name": "kaycftunnle",
-        "path": "docker"
-      }
-    ]
-  }
 }

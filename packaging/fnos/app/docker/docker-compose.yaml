@@ -1,15 +1,16 @@
 # Kay-cftunnle 面板 · 飞牛 fnOS 版 compose
 #
-# 由飞牛应用中心通过 config/resource 的 docker-project 管理（项目名 kaycftunnle）。
+# 生命周期由 cmd/main 负责（config/resource 刻意不声明 docker-project）。
 #
-# ⚠ 镜像说明（重要）
-#   飞牛在【安装阶段】就会直接 docker compose up，不等 cmd/main。
-#   所以镜像必须在这之前就存在于 NAS 本地，或者允许联网拉取，否则报：
+# ⚠ 为什么不声明 docker-project
+#   声明后飞牛会在【安装阶段】自己 docker compose up，而那一刻随包的 image.tar
+#   还没被导入（install_init 早于文件落盘、install_callback 晚于这次 up），
+#   干净安装的 NAS 上必然报：
 #       Error response from daemon: No such image: <镜像名>
+#   去掉声明后，启停改由飞牛调用 cmd/main，那里会先等 dockerd、导入镜像、再 up。
 #
 #   镜像名与 pull_policy 由 build-fpk.sh 在打包时直接写入本文件（见下方占位符）。
-#   不能依赖 .env：飞牛在【安装阶段】就会 compose up，此时 .env 可能还没生成；
-#   升级时还可能是上一次安装残留的旧镜像名。
+#   不依赖 .env：安装首启时 .env 可能还没生成，升级时还可能是旧版本残留的镜像名。
 #   远程镜像由 .github/workflows/docker.yml 在推 main 时多架构构建（amd64 + arm64）。
 #
 #   想改成离线内嵌包：在项目根执行 sh packaging/fnos/build-fpk.sh（有 docker 时自动内嵌），
@@ -26,21 +27,21 @@ services:
     # 容器内需要拉起 cloudflared 子进程并管理隧道，init 负责收信号与回收僵尸进程
     init: true
     pull_policy: __KAY_CFTUNNLE_PULL_POLICY__
+    # 以 root 运行：NAS 挂载目录权限经常对不上，root 最省心
+    user: root
     environment:
       - TZ=Asia/Shanghai
       - PYTHONUNBUFFERED=1
       - DASHBOARD_HOST=0.0.0.0
       - DASHBOARD_PORT=8567
-      # 授权服务地址（卖家自己的 Worker 域名）：打包时用 --license-url 写死，买家就不用填
-      # 只用离线授权码（KAYO-…）且从没填过地址的买家，面板不会报到，也就无法远程吊销
-__KAY_LICENSE_ENV__
-      # 断网离线宽限天数，默认 7
-      # - KAY_OFFLINE_GRACE_DAYS=7
     ports:
       - "${KAY_CFTUNNLE_PORT:-8567}:8567"
     volumes:
-      - "${KAY_CFTUNNLE_DATA:-/vol1/@appdata/kaycftunnle}/data:/app/data"
-      - "${KAY_CFTUNNLE_DATA:-/vol1/@appdata/kaycftunnle}/runtime:/app/runtime"
+      # 用 Docker named volume，不放宿主 @appdata：飞牛对 @appdata 存储池有容器级写限制，
+      # 容器以 root 写 /app/data 会 EPERM（宿主 root 却能写同目录）。named volume 由 dockerd
+      # 自管，绕开该限制。compose 项目名 kaycftunnle 会自动加前缀，升级/重装时数据保留。
+      - kaycftunnle_data:/app/data
+      - kaycftunnle_runtime:/app/runtime
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8567/api/health"]
       interval: 30s
@@ -53,3 +54,8 @@ __KAY_LICENSE_ENV__
         # 防止 cloudflared 输出把 NAS 磁盘写满
         max-size: "10m"
         max-file: "3"
+
+# named volume：由 Docker 管理，不落在飞牛受限的 @appdata 目录
+volumes:
+  kaycftunnle_data:
+  kaycftunnle_runtime:

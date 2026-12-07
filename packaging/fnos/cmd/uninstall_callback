@@ -1,14 +1,15 @@
 #!/bin/bash
-# 卸载后：停止并清理容器（保留数据目录，尊重用户数据）
-# 若需要连数据一起删除，飞牛会在用户勾选后自行处理 @appdata 目录。
+# 卸载后：停止并清理容器（保留数据卷与数据目录，尊重用户数据）
+# 项目名必须与 cmd/main 的 -p kaycftunnle 一致，否则 down 会作用到
+# 按目录名推断的默认项目（docker），旧容器停不掉。
 
 COMPOSE_DIR="${TRIM_APPDEST}/docker"
 
 if [ -f "${COMPOSE_DIR}/docker-compose.yaml" ]; then
     if docker compose version >/dev/null 2>&1; then
-        docker compose -f "${COMPOSE_DIR}/docker-compose.yaml" down --remove-orphans >/dev/null 2>&1 || true
+        docker compose -p kaycftunnle -f "${COMPOSE_DIR}/docker-compose.yaml" down --remove-orphans >/dev/null 2>&1 || true
     elif command -v docker-compose >/dev/null 2>&1; then
-        docker-compose -f "${COMPOSE_DIR}/docker-compose.yaml" down --remove-orphans >/dev/null 2>&1 || true
+        docker-compose -p kaycftunnle -f "${COMPOSE_DIR}/docker-compose.yaml" down --remove-orphans >/dev/null 2>&1 || true
     fi
 fi
 

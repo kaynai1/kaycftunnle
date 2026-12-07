@@ -25,6 +25,13 @@ Thumbs.db
 .env
 kaycftunnle.bundle
 
+# 含真实密钥的本地脚本（Cloudflare API Token / Docker Hub PAT），绝不提交
+push-to-dockerhub.sh
+license-worker/deploy-with-token.sh
+
+# 导出的镜像包（200MB+，超 GitHub 单文件上限，走 Release 或网盘分发）
+*.tar
+
 # Windows 本地开发下载的连接器二进制
 cloudflared.exe
 

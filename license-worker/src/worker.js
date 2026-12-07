@@ -18,7 +18,6 @@ const CODE_GROUPS = 3;
 const CODE_GROUP_LEN = 4;
 const MAX_BODY = 8 * 1024;
 const PRODUCT = "kay-cftunnle";
-const DAY = 86400;
 
 // 单 isolate 的粗略限流：挡脚本刷接口；真正的洪水攻击请再配 Cloudflare 速率规则
 const RATE_WINDOW_MS = 60 * 1000;
@@ -300,7 +299,6 @@ async function writeOfflineRecord(env, record) {
       machine: record.machine || "",
       note: record.note || "",
       revoked: !!record.revoked,
-      expires_at: record.expires_at || 0,
       last_report_at: record.last_report_at || 0,
     },
   });
@@ -312,7 +310,6 @@ function offlineView(record) {
     serial: record.serial,
     code: record.code,
     machine: bound,
-    expires_at: record.expires_at || 0,
     issued_at: record.issued_at || record.created_at || 0,
     note: record.note || "",
     revoked: !!record.revoked,
@@ -384,7 +381,6 @@ async function handleOfflineReport(request, env) {
       revoked: false,
       bound: true,
       reported_at: ts,
-      expires_at: record.expires_at || 0,
     });
   }
 
@@ -420,7 +416,6 @@ async function handleOfflineReport(request, env) {
     known: true,
     revoked: false,
     reported_at: ts,
-    expires_at: record.expires_at || 0,
   });
 }
 
@@ -493,9 +488,6 @@ async function handleOfflineIssue(request, env) {
   const body = await readJson(request);
   if (body === null) return fail(400, "bad_request", "请求体不是合法 JSON");
 
-  const permanent = body.permanent === true;
-  const days = Math.min(Math.max(parseInt(body.days, 10) || 365, 1), 3650);
-
   let seed;
   try {
     // 派生密钥由发卡页在浏览器里用 PBKDF2 算出，Worker 只做一次 AES-GCM 解密：
@@ -535,7 +527,6 @@ async function handleOfflineIssue(request, env) {
 
   const note = String(body.note || "").trim().slice(0, 120);
   const issuedAt = nowSec();
-  const expiresAt = permanent ? 0 : issuedAt + days * DAY;
   let base;
   try {
     base = await nextSerialBase(env, count);
@@ -547,10 +538,11 @@ async function handleOfflineIssue(request, env) {
   for (let i = 0; i < count; i++) {
     const serial = base + i;
     const machine = anyMachine ? "" : machines[i];
-    const flags = (machine ? 0 : FLAG_ANY_MACHINE) | (permanent ? FLAG_PERMANENT : 0);
+    const flags = (machine ? 0 : FLAG_ANY_MACHINE) | FLAG_PERMANENT;
     let code;
     try {
-      code = await issueOfflineLicense(seed, { flags, machine, serial, issuedAt, expiresAt });
+      // 授权码只用于记录激活，不再带有效期：expiresAt 恒为 0
+      code = await issueOfflineLicense(seed, { flags, machine, serial, issuedAt, expiresAt: 0 });
     } catch (err) {
       return fail(500, "sign_failed", "签发失败：" + String(err && err.message ? err.message : "未知错误"));
     }
@@ -562,7 +554,6 @@ async function handleOfflineIssue(request, env) {
       machine,
       flags,
       issued_at: issuedAt,
-      expires_at: expiresAt,
       created_at: issuedAt,
       updated_at: issuedAt,
       first_machine: "",
@@ -585,8 +576,6 @@ async function handleOfflineIssue(request, env) {
   return json({
     ok: true,
     count: created.length,
-    days: permanent ? 0 : days,
-    expires_at: expiresAt,
     issued: created.map(offlineView),
   });
 }
@@ -703,12 +692,11 @@ async function listOffline(request, env, url) {
     }
   }
   records.sort((a, b) => (b.serial || 0) - (a.serial || 0));
-  const now = nowSec();
   const summary = {
     total: records.length,
     revoked: records.filter((r) => r.revoked).length,
     reported: records.filter((r) => r.last_report_at).length,
-    expiring: records.filter((r) => !r.revoked && r.expires_at && r.expires_at - now < 30 * DAY).length,
+    bound: records.filter((r) => !r.revoked && (r.bound_machine || r.machine)).length,
   };
   return json({ ok: true, summary, licenses: records.slice(0, limit) });
 }
@@ -810,6 +798,20 @@ async function handleAdmin(request, env, url) {
   }
   if (path === "/admin/licenses" && method === "POST") {
     return createLicenses(request, env);
+  }
+  // 批量导入在线卡密
+  if (path === "/admin/licenses/import" && method === "POST") {
+    const body = await readJson(request);
+    if (!body || typeof body.code !== "string") {
+      return fail(400, "bad_request", "请求体缺少 code 字段");
+    }
+    const code = normalizeCode(body.code);
+    if (!code) return fail(400, "invalid_code", "卡密格式不正确");
+    const existing = await readRecord(env, code);
+    if (existing) return fail(409, "already_exists", "该卡密已存在");
+    const record = makeLicense(code, "", "");
+    await writeRecord(env, record);
+    return json({ ok: true, license: adminView(record, url.origin), message: "导入成功" });
   }
   if (path.startsWith("/admin/licenses/") && method === "GET") {
     const code = codeFromPath(path);

@@ -56,20 +56,20 @@ npx wrangler deploy
 
 1. 浏览器/本机用 **口令 + salt** 跑 PBKDF2，得到 AES 密钥；
 2. 只有这把派生密钥交给 Worker（口令从不上网），Worker 做一次 AES-GCM 解密拿到私钥，签完即弃；
-3. 授权码 = 22 字节载荷（机器码 / 编号 / 签发与到期时间）+ 64 字节 Ed25519 签名，Base32 分组后约 170 个字符。
+3. 授权码 = 22 字节载荷（机器码 / 编号 / 签发时间；到期字段固定写 0）+ 64 字节 Ed25519 签名，Base32 分组后约 170 个字符。
 
 买家面板用内置公钥本地验签，**不联网也能激活**；填了授权服务地址时，激活当场向 `/offline/report` 报到一次，之后每 6 小时一次，服务端回 `revoked: true`（已吊销）或 `device_mismatch: true`（批量码已被别的设备认领）才锁定。连不上、编号不在台账里都不影响使用——离线授权是“尽力吊销”，不是强制在线。
 
 **公钥必须打进面板**：部署完打开 `https://<worker 域名>/issue`，用口令解锁后页面会回显对应公钥，复制成 `OFFLINE_PUBLIC_KEY = "…"` 写进面板 `license.py`，再重新构建镜像。公钥为空时面板一律拒绝离线授权码。
 
-有效期默认 365 天（`--days` / 页面可改，`--permanent` 永久）。到期由本地签名里的时间戳判定，改系统时间会被面板的高水位时间戳挡下。
+授权码只做一件事：记录这台设备激活过。签出的码一律永久有效，不再有有效期、到期时间或续期；载荷里保留的 4 字节到期字段恒为 0，面板也不读它（旧批次里带着 365 天到期时间的码，在新面板上同样不会到期）。唯一能让它失效的是发卡台的「吊销」。
 
 ## 三、本地签发（不依赖网页）
 
 ```bash
 node tools/issue.mjs --machine NAS-2H22-RKM4-RZ6N --note "闲鱼订单 20261021"
-node tools/issue.mjs --file machines.txt --days 365 --out codes.txt
-node tools/issue.mjs --machine NAS-XXXX-XXXX-XXXX --permanent
+node tools/issue.mjs --file machines.txt --out codes.txt
+node tools/issue.mjs --any-machine --note "闲鱼自动发货备用"
 node tools/issue.mjs --list            # 查看签发台账 tools/issued.json
 ```
 
@@ -154,7 +154,7 @@ environment:
 ```
 
 在线卡密每 6 小时校验一次；断网时进入宽限期（默认 7 天），宽限期内功能照常；被吊销后立即锁定面板并停止 cloudflared。
-离线授权码本地验签即可长期使用，只有到期、换机或报到时被服务端标记吊销才会锁定。
+离线授权码本地验签即可长期使用，永久有效，只有换机或报到时被服务端标记吊销才会锁定。
 
 **授权服务地址不会出现在浏览器里**：面板前端只调用自己 `/api/license/*`，由面板后端转发到 Worker；`/api/license/status` 只返回 `server_configured: true/false`，激活页默认隐藏该字段（点「更换授权服务地址」才会出现输入框）。买家在浏览器控制台、页面源码里都看不到 Worker 域名，只有 NAS 上的 `data/license.json` 和部署环境变量里有。
 
@@ -187,7 +187,7 @@ Worker 域名一旦被猜到，任何人都能调用 `/activate`、`/verify`，�
 | GET | `/health` | 健康检查，`offline_ready` 表示 KEY_BLOB 是否已配置 |
 | POST | `/activate` | `{code, machine_code}` 激活并绑定 |
 | POST | `/verify` | `{code, machine_code}` 校验绑定与吊销状态 |
-| POST | `/offline/report` | `{serial, machine_code}` 离线授权报到，回 `{revoked, device_mismatch, bound, reported_at, expires_at}`；批量码首次报到即绑定该设备 |
+| POST | `/offline/report` | `{serial, machine_code}` 离线授权报到，回 `{known, revoked, device_mismatch, bound, reported_at}`；批量码首次报到即绑定该设备 |
 | GET | `/issue` | 网页发卡台（令牌在页面里填，不走 URL 参数） |
 
 发卡（`Authorization: Bearer <ISSUE_TOKEN>`）：
@@ -195,7 +195,7 @@ Worker 域名一旦被猜到，任何人都能调用 `/activate`、`/verify`，�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/offline/params` | 返回 salt 与迭代次数，供浏览器派生 AES 密钥（不含密文） |
-| POST | `/offline/issue` | `{derived_key, machines[] \| any_machine + count, days \| permanent, note}` 批量签发（不绑机器时 `count` 最多 100）；`{derived_key, dry_run:true}` 只自检口令并回显公钥 |
+| POST | `/offline/issue` | `{derived_key, machines[] \| any_machine + count, note}` 批量签发（不绑机器时 `count` 最多 100），一律签成永久有效；`{derived_key, dry_run:true}` 只自检口令并回显公钥 |
 
 管理（`ADMIN_TOKEN` 或 `ISSUE_TOKEN` 均可，发卡台只用后面这一个）：
 
@@ -206,7 +206,7 @@ Worker 域名一旦被猜到，任何人都能调用 `/activate`、`/verify`，�
 | GET | `/admin/licenses/:code` | 详情（含完整机器码） |
 | POST | `/admin/licenses/:code/revoke` | `{revoked:true/false}` 吊销 / 恢复 |
 | POST | `/admin/licenses/:code/unbind` | 解绑设备 |
-| GET | `/admin/offline?q=&limit=` | 离线签发台账 + 摘要（共签发 / 已报到 / 已吊销 / 30 天内到期） |
+| GET | `/admin/offline?q=&limit=` | 离线签发台账 + 摘要（共签发 / 已激活 / 已报到 / 已吊销） |
 | GET | `/admin/offline/:serial` | 单条详情（含完整机器码、报到 IP） |
 | POST | `/admin/offline/:serial/revoke` | `{revoked:true/false}` 吊销 / 恢复 |
 | POST | `/admin/offline/:serial/unbind` | 解绑批量码的买家设备（写死机器码的码返回 409，需重签） |

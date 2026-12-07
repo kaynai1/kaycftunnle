@@ -2,32 +2,35 @@
 
 本目录用于把 Kay-cftunnle 打包成飞牛应用中心的 `.fpk` 安装包。
 
-## 一、先说结论：镜像必须先有，再装包
+## 一、先说结论：随包内嵌镜像，启停走 `cmd/main`
 
-`.fpk` 里的 `app.tgz` **只装 compose 文件和图标，不装源码**。而 `config/resource` 里声明了
-`docker-project`，飞牛在**安装阶段就会直接 `docker compose up`**（日志里能看到
-`Network kaycftunnle_default Creating` → `Container kaycftunnle Creating`）。
+`.fpk` 里的 `app.tgz` 带 compose 文件、脚本和（内嵌模式下）`app/docker/image.tar`。
 
-这就意味着：**镜像不在本地，安装一定失败**，报错是：
+**`config/resource` 刻意留空 `{}`，不声明 `docker-project`。** 原因（官方文档 + 实测）：
 
-```
-Error response from daemon: No such image: kaycftunnle:latest
-```
+- 飞牛对 `docker-project` 应用会在【安装阶段】自己执行 `docker compose up`，
+  日志里是 `Network kaycftunnle_default Creating` → `Container kaycftunnle Creating`；
+- 官方文档写明 `install_init` 是「安装文件应用前执行」——那一刻 `app.tgz` 还没解压，
+  `${TRIM_APPDEST}/docker/image.tar` 根本不存在，在这里 `docker load` 是空跑；
+- `install_callback` 是「安装文件应用后执行」，排在上面那次 `compose up` 之后。
 
-这个检查发生在飞牛自己的启动流程里，**不经过 `cmd/main`**，所以无法用脚本绕过。
-只有两条路：**先让 NAS 上有本地镜像**，**或者让镜像来自一个能拉取的仓库**。
+于是形成死结：镜像只能在安装后导入，而飞牛在安装中就要用镜像，干净安装的 NAS 上
+必然报 `Error response from daemon: No such image: kaycftunnle:latest`，安装被判失败。
+
+去掉 `docker-project` 后，飞牛改调用 `cmd/main start/stop/status`（官方 native 应用即此写法）：
+先等 dockerd 就绪 → 缺镜像就 `docker load` 随包 `image.tar` → 再 `docker compose -p kaycftunnle up -d`。
+`install_callback` / `upgrade_callback` 同样会导入一次，两处都以 `docker image inspect` 为准，幂等。
 
 | 做法 | 命令 | 包体积 | 说明 |
 |---|---|---|---|
-| **A. NAS 上一键构建并打包（最稳，推荐）** | `sudo sh packaging/fnos/build-image-on-nas.sh` | 约 200–300 MB | 构建 + fnpack 全自动，直接产出点开即用的 fpk |
-| B. GHCR 远程镜像 | 推代码到 GitHub，Actions 自动构建 | 约 67 KB | 装包时自动拉取，NAS 需能访问 ghcr.io |
-| C. NAS 上先构建，再装轻量包 | `sudo sh fix-image.sh` 后安装 `dist/*.fpk` | 约 67 KB | 不依赖外网，构建 3–10 分钟 |
-| D. 电脑构建后传过去 | 电脑 `docker save` → NAS `docker load` | 约 67 KB | 适合 NAS 拉不动基础镜像时 |
-| E. 本机有 Docker 时一步到位 | `sh packaging/fnos/build-offline.sh` | 约 200–300 MB | 构建 + 打包全自动 |
+| **A. 本机有 Docker，一步到位** | `sh packaging/fnos/build-offline.sh` | 约 84 MB | 构建镜像 + 内嵌 + 打包，买家点开即用 |
+| **B. 本机无 Docker，用现成镜像 tar** | `sh packaging/fnos/build-fpk.sh --tar <镜像.tar>` | 约 84 MB | 同上，镜像来自别处导出的 tar |
+| C. NAS 上构建并打包 | `sudo sh packaging/fnos/build-image-on-nas.sh` | 约 200–300 MB | NAS 有 docker 时的全离线方案 |
+| D. GHCR 远程镜像 | 推代码，Actions 自动构建 | 约 67 KB | 装包时联网拉取，NAS 需能访问 ghcr.io 且包为 Public |
+| E. NAS 上先构建，再装轻量包 | `sudo sh fix-image.sh` 后装 `dist/*.fpk` | 约 67 KB | 不依赖外网，构建 3–10 分钟 |
 
-> 当前仓库里的 `dist/kaycftunnle-1.0.0.fpk` 是 **67KB 版本**，默认走本地镜像
-> `kaycftunnle:latest`（即 B/C/D 路线的前置条件）。
-> 想要**点开即用**的包，请走 A 或 E。
+> 轻量包（D/E）没有内嵌镜像，仍要求装之前 NAS 上已有该镜像；缺镜像时 `cmd/main`
+> 会明确报「找不到本地镜像」，不会卡在拉取超时上。
 
 ### ⚠ 三次报错分别是什么原因
 
@@ -35,7 +38,8 @@ Error response from daemon: No such image: kaycftunnle:latest
 |---|---|---|
 | `registry-1.docker.io ... context deadline exceeded` | 镜像名不带前缀，Docker 当成 Docker Hub 镜像去拉，国内拉不动 | compose 加 `pull_policy: never` ＋ `cmd/main` 删掉所有 `compose pull` |
 | `No such image: kaycftunnle:1.0.0` | 我为防拉取自己造了个 `local/kaycftunnle:1.0.0` 的名字，NAS 上根本没有 | 镜像名统一回 `kaycftunnle:latest` |
-| `No such image: kaycftunnle:latest` | 名字对了，但 NAS 上确实没有这个镜像 | 走 A（GHCR）或 B（NAS 构建），见下 |
+| `No such image: kaycftunnle:latest`（安装阶段） | 包里声明了 `docker-project`，飞牛在安装中就自己 `compose up`，而随包镜像要到 `install_callback` 才导入 | `config/resource` 置 `{}`，启停交给 `cmd/main`（v1.7.8 起已这么打） |
+| `No such image: kaycftunnle:latest`（启动阶段） | 名字对了，但 NAS 上确实没有这个镜像，且本次是未内嵌的轻量包 | 用内嵌包（A/B），或先 `sudo sh fix-image.sh` |
 
 ## 二、让 NAS 上有镜像
 
@@ -202,13 +206,7 @@ sh build-fpk.sh --tar kaycftunnle.tar               # 使用现成的镜像 tar 
 sh build-fpk.sh --image ghcr.io/you/kaycftunnle:latest   # 远程镜像，安装时自动拉
 sh build-fpk.sh --no-embed                          # 不内嵌镜像
 sh build-fpk.sh --no-image                          # 不动镜像，仅打骨架（调试用）
-sh build-fpk.sh ... --license-url https://9ky.us.ci # 把卖家授权服务地址打进包里
 ```
-
-`--license-url` 会把它写进 compose 的 `KAY_LICENSE_URL`。这样买家装完直接就是「已配置授权服务」：
-激活页不再出现地址栏，在线卡密粘贴即用；离线批量码也在激活当场向服务端报到、完成设备绑定，
-台账立刻显示买家机器码。不填这个参数时，买家要自己展开「授权服务地址」填一次（只用离线码的可以一直不填，
-代价是这张码无法远程吊销）。
 
 ## 四、安装
 
@@ -221,10 +219,10 @@ sh build-fpk.sh ... --license-url https://9ky.us.ci # 把卖家授权服务地�
 
 - 桌面出现 **Kay-cftunnle** 图标，点开即进入面板（**无登录密码**，`no_auth_run=true`）
 - 默认端口 **8567**，可在应用设置里改
-- 数据目录：`/vol1/@appdata/kaycftunnle/`
-  - `data/` → 容器 `/app/data`（`workbench.json`、SQLite）
-  - `runtime/` → 容器 `/app/runtime`（cloudflared 二进制与日志）
-- 升级/重装不会清空数据目录
+- 数据目录：Docker named volume（不落在飞牛受限的 `@appdata`）
+  - `kaycftunnle_data` → 容器 `/app/data`（`workbench.json`、SQLite）
+  - `kaycftunnle_runtime` → 容器 `/app/runtime`（cloudflared 二进制与日志）
+- 升级/重装不会清空数据卷；卸载只在确认后才清理卷
 
 ## 五、包结构（便于排查）
 
@@ -239,7 +237,7 @@ kaycftunnle-1.0.0.fpk
 │   └── *_init / *_callback  # 占位
 ├── config/
 │   ├── privilege            # run-as: package
-│   └── resource             # docker-project 声明
+│   └── resource             # 留空 {}：不声明 docker-project，启停走 cmd/main
 ├── wizard/
 └── app.tgz
     ├── docker/

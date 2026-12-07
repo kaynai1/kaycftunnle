@@ -3,8 +3,7 @@
 //
 // 用法示例：
 //   node tools/issue.mjs --machine NAS-AAAA-BBBB-CCCC --note "闲鱼订单123"
-//   node tools/issue.mjs --file machines.txt --days 365 --out codes.txt
-//   node tools/issue.mjs --machine NAS-AAAA-BBBB-CCCC --permanent
+//   node tools/issue.mjs --file machines.txt --out codes.txt
 //   node tools/issue.mjs --list
 
 import fs from "node:fs/promises";
@@ -16,15 +15,12 @@ import { decryptSeed } from "../license-worker/src/keywrap.mjs";
 import { readPassphrase } from "./prompt.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DAY = 86400;
 
 const USAGE = `用法：node tools/issue.mjs [选项]
 
   --machine <机器码>   可重复；为某个 NAS 签发
   --file <路径>        每行一个机器码，# 开头为注释
-  --any-machine        不绑定机器码（测试用，别发给买家）
-  --days <N>           有效期天数，默认 365
-  --permanent          永久有效（覆盖 --days）
+  --any-machine        不绑定机器码（批量预生成，买家首次激活时由授权服务认领）
   --note <文本>        备注（买家昵称/订单号），写进台账
   --serial <N>         指定起始编号，默认取台账最大值 +1
   --blob <路径>        私钥密文，默认 tools/offline-key.json
@@ -32,13 +28,13 @@ const USAGE = `用法：node tools/issue.mjs [选项]
   --out <路径>         另外把「机器码 + 授权码」写成一行一条的文件
   --ledger <路径>      台账，默认 tools/issued.json
   --list [N]           只列出台账里最近 N 条（默认 20）
+
+签出的授权码一律永久有效，面板不再判到期时间。
 `;
 
 function parseArgs(argv) {
   const opts = {
     machines: [],
-    days: 365,
-    permanent: false,
     anyMachine: false,
     note: "",
     serial: 0,
@@ -54,19 +50,16 @@ function parseArgs(argv) {
     if (arg === "--machine") opts.machines.push(String(next() || ""));
     else if (arg === "--file") opts.file = path.resolve(next() || "");
     else if (arg === "--note") opts.note = String(next() || "");
-    else if (arg === "--days") opts.days = parseInt(next(), 10);
     else if (arg === "--blob") opts.blob = path.resolve(next() || "");
     else if (arg === "--ledger") opts.ledger = path.resolve(next() || "");
     else if (arg === "--out") opts.out = path.resolve(next() || "");
     else if (arg === "--passphrase-env") opts.passphraseEnv = next() || null;
     else if (arg === "--serial") opts.serial = parseInt(next(), 10);
-    else if (arg === "--permanent") opts.permanent = true;
     else if (arg === "--any-machine") opts.anyMachine = true;
     else if (arg === "--list") opts.list = Number(argv[i + 1] || 20) || 20;
     else if (arg === "--help" || arg === "-h") opts.help = true;
     else throw new Error("未知参数：" + arg + "\n\n" + USAGE);
   }
-  if (!Number.isInteger(opts.days) || opts.days < 1) throw new Error("--days 需要是正整数");
   if (!Number.isInteger(opts.serial) || opts.serial < 0) throw new Error("--serial 需要是正整数");
   return opts;
 }
@@ -105,7 +98,7 @@ async function loadLedger(file) {
 }
 
 function dayText(ts) {
-  if (!ts) return "永久";
+  if (!ts) return "—";
   const d = new Date(ts * 1000);
   const p = (n) => String(n).padStart(2, "0");
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
@@ -122,7 +115,7 @@ async function main() {
   if (opts.list) {
     for (const entry of ledger.entries.slice(-opts.list)) {
       console.log(
-        "#" + entry.serial + "\t" + (entry.machine || "不绑定") + "\t" + dayText(entry.expires_at) +
+        "#" + entry.serial + "\t" + (entry.machine || "不绑定") + "\t签发 " + dayText(entry.issued_at) +
         "\t" + (entry.note || "") + "\t" + entry.code.slice(0, 20) + "…"
       );
     }
@@ -151,8 +144,7 @@ async function main() {
   // 编号从当前秒时间戳起步，和 Worker 发卡后台同源，两边同时签发也不会撞号
   let serial = opts.serial || Math.max(now, lastSerial + 1);
 
-  const flags = (opts.anyMachine ? FLAG_ANY_MACHINE : 0) | (opts.permanent ? FLAG_PERMANENT : 0);
-  const expiresAt = opts.permanent ? 0 : now + opts.days * DAY;
+  const flags = (opts.anyMachine ? FLAG_ANY_MACHINE : 0) | FLAG_PERMANENT;
   const rows = [];
   for (const machine of targets) {
     const code = await issueOfflineLicense(seed, {
@@ -160,17 +152,16 @@ async function main() {
       machine,
       serial,
       issuedAt: now,
-      expiresAt,
+      expiresAt: 0,
     });
     ledger.entries.push({
       serial,
       machine,
-      expires_at: expiresAt,
       issued_at: now,
       note: opts.note,
       code,
     });
-    rows.push({ serial, machine, expiresAt, code });
+    rows.push({ serial, machine, code });
     serial += 1;
   }
   seed.fill(0);
@@ -186,7 +177,7 @@ async function main() {
 
   console.log("");
   for (const row of rows) {
-    console.log("#" + row.serial + "\t" + (row.machine || "不绑定机器") + "\t到期 " + dayText(row.expiresAt));
+    console.log("#" + row.serial + "\t" + (row.machine || "不绑定机器") + "\t永久有效");
     console.log(row.code);
     console.log("");
   }

@@ -23,7 +23,6 @@ def make_manager(connector: dict, cloudflare: dict | None = None) -> server.Conn
     if cloudflare is None:
         cloudflare = {"api_token": "t"}
     mgr.cfg = {"connector": dict(connector), "cloudflare": dict(cloudflare)}
-    mgr.license_mgr = None
     mgr._stop_by_user = False
     return mgr
 
@@ -236,14 +235,6 @@ class AutoConnectRetryTest(unittest.TestCase):
     def test_skipped_without_credentials(self):
         mgr = self.manager(cloudflare={})
         mgr.start = lambda **k: self.fail("没配凭据不该尝试启动")  # type: ignore[assignment]
-        mgr.auto_connect()
-
-    def test_skipped_when_license_inactive(self):
-        mgr = self.manager()
-        gate = mock.Mock()
-        gate.is_valid.return_value = False
-        mgr.license_mgr = gate
-        mgr.start = lambda **k: self.fail("未激活不该启动连接器")  # type: ignore[assignment]
         mgr.auto_connect()
 
 

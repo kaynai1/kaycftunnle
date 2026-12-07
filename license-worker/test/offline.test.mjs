@@ -102,32 +102,34 @@ test("机器码校验与批量签发", async () => {
   assert.equal(tooMany.data.reason, "too_many");
 
   const { status, data } = await issue({
-    body: { machines: [MACHINE_A.toLowerCase(), MACHINE_B, MACHINE_A], days: 30, note: "闲鱼批次 B" },
+    body: { machines: [MACHINE_A.toLowerCase(), MACHINE_B, MACHINE_A], note: "闲鱼批次 B" },
   });
   assert.equal(status, 200);
   assert.equal(data.count, 2, "小写与重复机器码应归一成两张");
   const first = decodeOfflineLicense(data.issued[0].code);
   assert.equal(first.machine, MACHINE_A);
   assert.equal(first.flags & FLAG_ANY_MACHINE, 0);
-  assert.ok(first.expires_at > first.issued_at);
+  assert.equal(first.expires_at, 0, "签发的码一律不带到期时间");
+  assert.notEqual(first.flags & FLAG_PERMANENT, 0);
   assert.equal(data.issued[0].serial, first.serial);
   assert.ok(data.issued[1].serial > data.issued[0].serial);
 });
 
-test("永久与不绑定机器码的授权码", async () => {
-  const permanent = await issue({ body: { machines: [MACHINE_A], permanent: true } });
-  assert.equal(permanent.status, 200);
-  assert.equal(permanent.data.expires_at, 0);
-  const perm = decodeOfflineLicense(permanent.data.issued[0].code);
-  assert.equal(perm.expires_at, 0);
-  assert.notEqual(perm.flags & FLAG_PERMANENT, 0);
+test("days 与 permanent 参数已被忽略，一律签成永久", async () => {
+  const { status, data } = await issue({ body: { machines: [MACHINE_A], days: 30 } });
+  assert.equal(status, 200);
+  assert.equal(data.expires_at, undefined, "响应不再回报到期时间");
+  const parsed = decodeOfflineLicense(data.issued[0].code);
+  assert.equal(parsed.expires_at, 0);
+  assert.notEqual(parsed.flags & FLAG_PERMANENT, 0);
 
-  const loose = await issue({ body: { any_machine: true, days: 7 } });
+  const loose = await issue({ body: { any_machine: true } });
   assert.equal(loose.status, 200);
   assert.equal(loose.data.count, 1);
   const any = decodeOfflineLicense(loose.data.issued[0].code);
   assert.notEqual(any.flags & FLAG_ANY_MACHINE, 0);
   assert.equal(any.machine, "");
+  assert.equal(any.expires_at, 0);
 });
 
 test("签发记录会写进 KV 台账", async () => {
@@ -142,7 +144,7 @@ test("签发记录会写进 KV 台账", async () => {
 
 test("签发的码能被同一私钥的公钥验签", async () => {
   const publicKey = await publicKeyFromSeed(SEED);
-  const { data } = await issue({ body: { machines: [MACHINE_A], days: 365, note: "验签检查" } });
+  const { data } = await issue({ body: { machines: [MACHINE_A], note: "验签检查" } });
   const parsed = decodeOfflineLicense(data.issued[0].code);
   assert.equal(await verify(publicKey, parsed.payload, parsed.signature), true);
 
@@ -218,7 +220,7 @@ test("写死机器码的授权码换机报到会被拒绝", async () => {
 });
 
 test("批量预生成：一次出多张不绑机器的码", async () => {
-  const { data } = await issue({ body: { any_machine: true, count: 5, days: 30, note: "闲鱼批量" } });
+  const { data } = await issue({ body: { any_machine: true, count: 5, note: "闲鱼批量" } });
   assert.equal(data.count, 5);
   assert.equal(new Set(data.issued.map((r) => r.serial)).size, 5, "编号不能重复");
   for (const one of data.issued) {

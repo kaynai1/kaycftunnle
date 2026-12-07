@@ -1,3 +1,9 @@
 #!/bin/bash
-# 占位实现：本应用无需在该阶段做额外处理
+# 升级后：与安装后同一套动作（补 .env、导入随包里的新镜像）。
+# 直接复用 install_callback，避免两处逻辑各自漂移。
+set -e
+CMD_DIR="$(dirname "$(readlink -f "$0")")"
+if [ -x "${CMD_DIR}/install_callback" ]; then
+    exec "${CMD_DIR}/install_callback"
+fi
 exit 0
